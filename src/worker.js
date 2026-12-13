@@ -10,6 +10,10 @@ import {
   verifyAuthentication,
 } from './webauthn.js';
 
+import { suggestCategories, analyzePhoto } from './ai.js';
+import { comparePrices } from './prices.js';
+import { handleMcp, runTool } from './agent.js';
+
 export { HouseholdRoom } from './room.js';
 
 const SESSION_COOKIE = 'bl_session';
@@ -20,7 +24,7 @@ const INVITE_DAYS = 7;
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (!url.pathname.startsWith('/api/')) {
+    if (!url.pathname.startsWith('/api/') && !url.pathname.startsWith('/mcp/')) {
       return env.ASSETS.fetch(request);
     }
     try {
@@ -99,6 +103,12 @@ async function requireMember(env, householdId, userId) {
     .bind(householdId, userId).first();
   if (!row) throw new HttpError(403, 'Du är inte med i det här hushållet');
   return row.role;
+}
+
+async function householdForToken(env, token) {
+  const row = await env.DB.prepare('SELECT household_id FROM agent_tokens WHERE token_hash = ?').bind(await hashToken(token)).first();
+  if (!row) throw new HttpError(401, 'Ogiltig eller återkallad agentnyckel');
+  return row.household_id;
 }
 
 // ---------- utmaningar ----------
@@ -296,6 +306,79 @@ async function route(request, env, url) {
     if (!inv) throw new HttpError(404, 'Inbjudan har gått ut eller använts');
     await joinHousehold(env, inv, user.id);
     return json({ ok: true, householdId: inv.household_id });
+  }
+
+  // ---------- AI: föreslå avdelning ----------
+  m = pathname.match(/^\/api\/households\/([\w-]+)\/categorize$/);
+  if (m && method === 'POST') {
+    const user = await requireUser(request, env);
+    await requireMember(env, m[1], user.id);
+    const { names } = await body(request);
+    try {
+      return json({ suggestions: await suggestCategories(env, Array.isArray(names) ? names : []) });
+    } catch (e) {
+      return json({ suggestions: {}, error: 'AI-förslag gick inte att hämta just nu' });
+    }
+  }
+
+  // ---------- AI: tolka foto av kyl/skafferi/vara ----------
+  m = pathname.match(/^\/api\/households\/([\w-]+)\/photo$/);
+  if (m && method === 'POST') {
+    const user = await requireUser(request, env);
+    await requireMember(env, m[1], user.id);
+    const b = await body(request);
+    try {
+      return json(await analyzePhoto(env, { image: b.image, mode: b.mode, usual: b.usual }));
+    } catch (e) {
+      throw new HttpError(502, e.message || 'Bilden kunde inte tolkas');
+    }
+  }
+
+  // ---------- prisjämförelse ----------
+  m = pathname.match(/^\/api\/households\/([\w-]+)\/prices$/);
+  if (m && method === 'POST') {
+    const user = await requireUser(request, env);
+    await requireMember(env, m[1], user.id);
+    const { queries } = await body(request);
+    return json(await comparePrices(Array.isArray(queries) ? queries : []));
+  }
+
+  // ---------- agentnyckel (för Claude / MCP) ----------
+  m = pathname.match(/^\/api\/households\/([\w-]+)\/agent$/);
+  if (m) {
+    const user = await requireUser(request, env);
+    await requireMember(env, m[1], user.id);
+    if (method === 'POST') {
+      const token = randomB64url(24);
+      await env.DB.prepare('INSERT INTO agent_tokens (token_hash, household_id, created_by, created_at) VALUES (?, ?, ?, ?)')
+        .bind(await hashToken(token), m[1], user.id, now()).run();
+      return json({ mcpUrl: `${origin}/mcp/${token}`, restUrl: `${origin}/api/agent/${token}/list` });
+    }
+    if (method === 'DELETE') {
+      await env.DB.prepare('DELETE FROM agent_tokens WHERE household_id = ?').bind(m[1]).run();
+      return json({ ok: true });
+    }
+    if (method === 'GET') {
+      const r = await env.DB.prepare('SELECT count(*) AS n FROM agent_tokens WHERE household_id = ?').bind(m[1]).first();
+      return json({ active: r.n });
+    }
+  }
+
+  m = pathname.match(/^\/api\/agent\/([\w-]+)\/(list|usual|prices|add|check)$/);
+  if (m) {
+    const householdId = await householdForToken(env, m[1]);
+    const action = m[2];
+    if (action === 'list') return json(await runTool(env, householdId, 'get_shopping_list'));
+    if (action === 'usual') return json(await runTool(env, householdId, 'get_usual_items'));
+    if (action === 'prices') return json(await runTool(env, householdId, 'compare_prices', { queries: url.searchParams.getAll('q') }));
+    if (action === 'add' && method === 'POST') return json(await runTool(env, householdId, 'add_items', await body(request)));
+    if (action === 'check' && method === 'POST') return json(await runTool(env, householdId, 'check_off_items', await body(request)));
+  }
+
+  m = pathname.match(/^\/mcp\/([\w-]+)\/?$/);
+  if (m) {
+    const householdId = await householdForToken(env, m[1]);
+    return handleMcp(request, env, householdId);
   }
 
   m = pathname.match(/^\/api\/households\/([\w-]+)\/ws$/);

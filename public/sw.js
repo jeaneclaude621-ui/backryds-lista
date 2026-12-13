@@ -1,5 +1,5 @@
 // Service worker: appen startar även utan nät. API-anrop går alltid mot servern.
-const CACHE = 'bl-v1';
+const CACHE = 'bl-v2';
 const SHELL = ['/', '/index.html', '/app.js', '/style.css', '/catalog.js', '/logic.js', '/manifest.webmanifest',
   '/icons/icon.svg', '/icons/icon-180.png', '/icons/icon-192.png'];
 

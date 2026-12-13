@@ -54,3 +54,11 @@ CREATE TABLE IF NOT EXISTS invites (
   expires_at  INTEGER NOT NULL,
   uses_left   INTEGER NOT NULL DEFAULT 10
 );
+
+-- Nycklar för AI-agenten (MCP/REST). Bara hashen sparas.
+CREATE TABLE IF NOT EXISTS agent_tokens (
+  token_hash   TEXT PRIMARY KEY,
+  household_id TEXT NOT NULL REFERENCES households(id),
+  created_by   TEXT NOT NULL REFERENCES users(id),
+  created_at   INTEGER NOT NULL
+);

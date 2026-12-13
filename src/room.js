@@ -6,6 +6,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import { CATEGORIES, DEFAULT_ORDER } from './categories.js';
 import { applyTripOrder, TRIP_GAP_MS } from './ordering.js';
+import { CATALOG } from '../public/catalog.js';
+import { guessCategory } from '../public/logic.js';
 
 const CHECKED_TTL_MS = 24 * 3600_000; // avbockade varor städas bort efter ett dygn
 
@@ -64,11 +66,31 @@ export class HouseholdRoom extends DurableObject {
         name_key TEXT PRIMARY KEY,
         category TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS favorites (
+        name_key TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL,
+        added_at INTEGER NOT NULL
+      );
     `);
   }
 
   // ---------- WebSocket ----------
   async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === '/internal/snapshot') {
+      return Response.json(this.snapshot({}));
+    }
+    if (url.pathname === '/internal/op' && request.method === 'POST') {
+      const { op, user } = await request.json();
+      try {
+        const out = this.handle(op, user || { name: 'AI-agent' });
+        for (const m of out) this.broadcast(m);
+        return Response.json({ ok: true, changes: out.length });
+      } catch (err) {
+        return Response.json({ ok: false, error: String(err.message || err) }, { status: 400 });
+      }
+    }
     if (request.headers.get('Upgrade') !== 'websocket') {
       return new Response('WebSocket krävs', { status: 426 });
     }
@@ -124,6 +146,10 @@ export class HouseholdRoom extends DurableObject {
       case 'renameStore': return this.opRenameStore(msg);
       case 'removeStore': return this.opRemoveStore(msg);
       case 'setOrder': return this.opSetOrder(msg);
+      case 'setCategory': return this.opSetCategory(msg, ts);
+      case 'favorite': return this.opFavorite(msg, ts);
+      case 'addMany': return this.opAddMany(msg, user, ts);
+      case 'checkByName': return this.opCheckByName(msg, user, ts);
       case 'snapshot': return [];
       default: throw new Error('Okänd åtgärd: ' + msg.op);
     }
@@ -257,6 +283,62 @@ export class HouseholdRoom extends DurableObject {
     return [this.storesMessage()];
   }
 
+  // Användaren (eller AI-förslaget som användaren godkänt) säger vilken avdelning en vara hör till.
+  opSetCategory(msg, ts) {
+    const name = clean(msg.name, 80);
+    const category = validCategory(msg.category);
+    if (!name || !category) throw new Error('Okänd avdelning');
+    this.sql.exec('INSERT OR REPLACE INTO custom_categories (name_key, category) VALUES (?, ?)', key(name), category);
+    const out = [];
+    for (const it of this.sql.exec('SELECT * FROM items').toArray()) {
+      if (key(it.name) === key(name) && it.category !== category) {
+        this.sql.exec('UPDATE items SET category = ?, updated_at = ? WHERE id = ?', category, ts, it.id);
+        out.push({ type: 'item', item: this.getItem(it.id) });
+      }
+    }
+    this.sql.exec('UPDATE favorites SET category = ? WHERE name_key = ?', category, key(name));
+    out.push({ type: 'custom', key: key(name), category });
+    out.push(this.favoritesMessage());
+    return out;
+  }
+
+  opFavorite(msg, ts) {
+    const name = clean(msg.name, 80);
+    if (!name) return [];
+    if (msg.on) {
+      const category = validCategory(msg.category) || this.categoryFor(name);
+      this.sql.exec('INSERT OR REPLACE INTO favorites (name_key, name, category, added_at) VALUES (?, ?, ?, ?)', key(name), name, category, ts);
+    } else {
+      this.sql.exec('DELETE FROM favorites WHERE name_key = ?', key(name));
+    }
+    return [this.favoritesMessage()];
+  }
+
+  favoritesMessage() {
+    return { type: 'favorites', favorites: this.sql.exec('SELECT name, name_key AS key, category FROM favorites ORDER BY name').toArray() };
+  }
+
+  // Flera varor på en gång (från foto eller AI-agent).
+  opAddMany(msg, user, ts) {
+    const out = [];
+    for (const it of (msg.items || []).slice(0, 60)) {
+      if (!it || !clean(it.name, 80)) continue;
+      out.push(...this.opAdd({ id: crypto.randomUUID(), name: it.name, qty: it.qty, note: it.note, category: it.category }, user, ts));
+    }
+    return out;
+  }
+
+  // Bocka av via namn (AI-agenten känner inte till id:n).
+  opCheckByName(msg, user, ts) {
+    const out = [];
+    const open = this.sql.exec('SELECT * FROM items WHERE checked = 0').toArray();
+    for (const name of msg.names || []) {
+      const it = open.find((r) => key(r.name) === key(name));
+      if (it) out.push(...this.opCheck({ id: it.id, checked: true, storeId: msg.storeId }, user, ts));
+    }
+    return out;
+  }
+
   // Manuell ordning ("gå runt en gång och tryck i ordning").
   opSetOrder(msg) {
     if (!this.storeExists(msg.storeId)) throw new Error('Okänd butik');
@@ -314,7 +396,8 @@ export class HouseholdRoom extends DurableObject {
     const r = this.sql.exec('SELECT category FROM custom_categories WHERE name_key = ?', key(name)).toArray()[0];
     if (r) return r.category;
     const h = this.sql.exec('SELECT category FROM purchases WHERE name_key = ? ORDER BY ts DESC LIMIT 1', key(name)).toArray()[0];
-    return h ? h.category : 'ovrigt';
+    if (h) return h.category;
+    return guessCategory(name, { catalog: CATALOG, history: [], custom: {} });
   }
 
   historyFor(name) {
@@ -354,6 +437,7 @@ export class HouseholdRoom extends DurableObject {
       orders,
       history: this.history(),
       custom,
+      favorites: this.favoritesMessage().favorites,
     };
   }
 }

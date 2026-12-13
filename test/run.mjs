@@ -1,6 +1,6 @@
 // Kör: node test/run.mjs   (Node 22+, inga beroenden)
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -155,8 +155,11 @@ await test('en handlingsrunda flyttar kategorier i gångordning', () => {
 
 // ---------------- Rummet (Durable Object) ----------------
 console.log('Realtidsrummet');
-const tmp = mkdtempSync(join(tmpdir(), 'room-'));
+const tmpRoot = mkdtempSync(join(tmpdir(), 'room-'));
+const tmp = join(tmpRoot, 'src');
+mkdirSync(tmp); mkdirSync(join(tmpRoot, 'public'));
 for (const f of ['categories.js', 'ordering.js']) writeFileSync(join(tmp, f), readFileSync(join(root, 'src', f)));
+for (const f of ['catalog.js', 'logic.js']) writeFileSync(join(tmpRoot, 'public', f), readFileSync(join(root, 'public', f)));
 writeFileSync(join(tmp, 'room.js'), readFileSync(join(root, 'src/room.js'), 'utf8')
   .replace("import { DurableObject } from 'cloudflare:workers';", 'class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }'));
 globalThis.WebSocketRequestResponsePair = class { constructor(a, b) { this.a = a; this.b = b; } };
@@ -227,6 +230,83 @@ await test('ny butik får standardordning', () => {
   room.handle({ op: 'addStore', id: 's2', name: 'ICA Kvantum Gnista' }, anna, t0);
   assert.equal(room.snapshot({}).stores.length, 2);
   assert.equal(room.orderFor('s2').frukt, 0);
+});
+
+await test('okänd vara utan kategori gissas från baslistan', () => {
+  room.handle({ op: 'add', id: 'g', name: 'bananer' }, anna, t0);
+  room.handle({ op: 'add', id: 'h', name: 'Sriracha' }, anna, t0);
+  room.handle({ op: 'add', id: 'i', name: 'Zyxwq' }, anna, t0);
+  const byId = Object.fromEntries(room.snapshot({}).items.map((i) => [i.id, i.category]));
+  assert.equal(byId.h, 'kryddor');
+  assert.equal(byId.i, 'ovrigt');
+});
+await test('vald avdelning uppdaterar varan och kommer ihåg', () => {
+  const out = room.handle({ op: 'setCategory', name: 'zyxwq', category: 'snacks' }, anna, t0);
+  assert.ok(out.some((m) => m.type === 'item' && m.item.category === 'snacks'));
+  room.handle({ op: 'remove', id: 'i' }, anna, t0);
+  room.handle({ op: 'add', id: 'j', name: 'Zyxwq' }, anna, t0);
+  assert.equal(room.getItem('j').category, 'snacks');
+});
+await test('favoriter', () => {
+  room.handle({ op: 'favorite', name: 'Kaffe', on: true }, anna, t0);
+  assert.equal(room.snapshot({}).favorites[0].category, 'kaffe');
+  room.handle({ op: 'favorite', name: 'Kaffe', on: false }, anna, t0);
+  assert.equal(room.snapshot({}).favorites.length, 0);
+});
+await test('agenten lägger till flera och bockar av via namn', () => {
+  room.handle({ op: 'addMany', items: [{ name: 'Ost', qty: '1' }, { name: 'Smör' }] }, { name: 'AI-agent' }, t0);
+  room.handle({ op: 'checkByName', names: ['ost'], storeId }, { name: 'AI-agent' }, t0 + 1000);
+  const items = room.snapshot({}).items;
+  assert.equal(items.find((i) => i.name === 'Ost').checked, 1);
+  assert.equal(items.find((i) => i.name === 'Smör').checked, 0);
+});
+
+// ---------------- AI, priser och agent ----------------
+console.log('AI-hjälp, priser och agent');
+for (const f of ['ai.js', 'prices.js', 'agent.js']) writeFileSync(join(tmp, f), readFileSync(join(root, 'src', f)));
+const ai = await import(pathToFileURL(join(tmp, 'ai.js')));
+const prices = await import(pathToFileURL(join(tmp, 'prices.js')));
+const agent = await import(pathToFileURL(join(tmp, 'agent.js')));
+
+await test('JSON plockas ur AI-svar med text runt', () => {
+  assert.deepEqual(ai.extractJson('Här: ```json\n{"found":[],"missing":["mjölk"]}\n``` klart'), { found: [], missing: ['mjölk'] });
+});
+await test('AI-förslag på avdelning valideras', async () => {
+  const env = { AI: { run: async () => ({ response: '{"Sriracha": "kryddor", "Plutt": "hittepå"}' }) } };
+  assert.deepEqual(await ai.suggestCategories(env, ['Sriracha', 'Plutt']), { Sriracha: 'kryddor' });
+});
+await test('fotoanalys tar med det som nästan är slut', async () => {
+  const env = { AI: { run: async () => ({ response: '{"found":[{"name":"Mjölk","amount":"nästan slut"},{"name":"smör","amount":"full"}],"missing":["ägg"]}' }) } };
+  const r = await ai.analyzePhoto(env, { image: 'data:image/jpeg;base64,AAAA', mode: 'kyl', usual: ['ägg'] });
+  assert.deepEqual(r.missing.sort(), ['mjölk', 'ägg']);
+});
+
+const fakeAxfood = (host) => ({ results: [
+  { name: 'Mellanmjölk', manufacturer: 'Arla', price: '17,90 kr', priceValue: 17.9, comparePrice: '11,93 kr', comparePriceUnit: 'l', displayVolume: '1,5l' },
+  { name: 'Mellanmjölk', manufacturer: 'Garant', price: '14,50 kr', priceValue: host.includes('hemkop') ? 15.5 : 14.5, comparePrice: host.includes('hemkop') ? '10,33 kr' : '9,67 kr', comparePriceUnit: 'l', displayVolume: '1,5l',
+    potentialPromotions: host.includes('willys') ? [{ conditionLabel: '2 för 25 kr', price: { value: 12.5 } }] : [] },
+] });
+globalThis.fetch = async (url) => ({ ok: true, json: async () => fakeAxfood(String(url)) });
+await test('prisjämförelse väljer lägst jämförpris och räknar erbjudanden', async () => {
+  const r = await prices.comparePrices(['mjölk']);
+  assert.equal(r.rows[0].stores.willys.name, 'Mellanmjölk, Garant');
+  assert.equal(r.rows[0].stores.willys.promoPrice, 12.5);
+  assert.equal(r.cheapest, 'willys');
+  assert.equal(r.totals.willys.sum, 12.5);
+});
+
+const envAgent = { ROOM: { idFromName: (x) => x, get: () => ({ fetch: (u, init) => room.fetch(new Request(String(u), init)) }) } };
+globalThis.WebSocketPair = class {};
+await test('MCP: initialize, tools/list och tools/call', async () => {
+  const call = async (body) => (await agent.handleMcp(new Request('https://x/mcp/t', { method: 'POST', body: JSON.stringify(body) }), envAgent, 'h1'));
+  const init = await (await call({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })).json();
+  assert.equal(init.result.serverInfo.name, 'backryds-lista');
+  assert.equal((await call({ jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
+  const tools = await (await call({ jsonrpc: '2.0', id: 2, method: 'tools/list' })).json();
+  assert.ok(tools.result.tools.some((t) => t.name === 'compare_prices'));
+  await call({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'add_items', arguments: { items: [{ name: 'Havregryn', qty: '1' }] } } });
+  const list = await (await call({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'get_shopping_list', arguments: {} } })).json();
+  assert.ok(list.result.structuredContent.items.some((i) => i.name === 'Havregryn' && i.department === 'Pasta, ris & mjöl'));
 });
 
 console.log(`\n${passed} tester gick igenom${process.exitCode ? ' – men något fallerade' : ''}.`);
