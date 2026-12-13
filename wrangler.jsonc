@@ -14,8 +14,7 @@
     {
       "binding": "DB",
       "database_name": "backryds-lista",
-      // Ersätt med id:t som `npx wrangler d1 create backryds-lista` skriver ut
-      "database_id": "REPLACE_WITH_D1_ID"
+      "database_id": "53ee7b70-7e1b-438d-a8e8-a3498fdad89a"
     }
   ],
   "durable_objects": {
