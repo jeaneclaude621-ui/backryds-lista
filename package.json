@@ -1,0 +1,17 @@
+{
+  "name": "backryds-lista",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Familjens inköpslista – delad i realtid, på Cloudflare",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:init": "wrangler d1 execute backryds-lista --remote --file=schema.sql",
+    "db:init:local": "wrangler d1 execute backryds-lista --local --file=schema.sql",
+    "test": "node --no-warnings test/run.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

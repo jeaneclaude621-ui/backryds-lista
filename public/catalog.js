@@ -1,0 +1,65 @@
+// Svensk baslista med vanliga varor, så att snabbsöket fungerar från första dagen.
+// Format: kategori: 'vara, vara, vara'. Hushållets egna varor läggs till automatiskt.
+const RAW = {
+  frukt: `banan, äpple, päron, apelsin, clementin, citron, lime, vindruvor, kiwi, mango, ananas, avokado, jordgubbar,
+    blåbär, hallon, melon, vattenmelon, tomat, körsbärstomater, gurka, paprika, isbergssallad, sallad, rucola, spenat,
+    babyspenat, morot, potatis, sötpotatis, lök, rödlök, gul lök, purjolök, vitlök, ingefära, broccoli, blomkål,
+    vitkål, rödkål, zucchini, aubergine, champinjoner, svamp, majs, sockerärtor, sparris, rödbetor, selleri,
+    rotselleri, palsternacka, kålrot, färsk basilika, färsk persilja, färsk koriander, gräslök, dill, chili,
+    salladslök, rädisor, fänkål, grönkål, bönskott, dadlar, fikon, granatäpple, nektarin, persika, plommon`,
+  brod: `bröd, rågbröd, formbröd, fullkornsbröd, baguette, ciabatta, tortillabröd, pitabröd, hamburgerbröd,
+    korvbröd, hönökaka, polarbröd, knäckebröd, skorpor, bullar, kanelbullar, croissanter, frallor, surdegsbröd,
+    tunnbröd, wraps, naanbröd`,
+  chark: `köttfärs, nötfärs, blandfärs, fläskfärs, falukorv, prinskorv, korv, grillkorv, bacon, skinka, kokt skinka,
+    rökt skinka, salami, pålägg, leverpastej, fläskfilé, fläskkotlett, entrecote, oxfilé, högrev, kassler,
+    köttbullar, isterband, chorizo, lövbiff, karré, revbensspjäll, lammfärs, vegofärs, sojafärs, halloumi`,
+  fagel: `kycklingfilé, kycklinglårfilé, hel kyckling, kycklingklubbor, kycklingvingar, kycklingfärs, kalkonfilé,
+    kycklingpålägg`,
+  fisk: `lax, laxfilé, rökt lax, gravad lax, torsk, torskfilé, sej, räkor, skagenröra, tonfisk, sill, inlagd sill,
+    makrill, fiskpinnar, kaviar, kräftor, musslor, fiskbullar`,
+  mejeri: `mjölk, mellanmjölk, standardmjölk, lättmjölk, laktosfri mjölk, havremjölk, filmjölk, yoghurt,
+    grekisk yoghurt, turkisk yoghurt, kvarg, keso, smör, bregott, margarin, grädde, vispgrädde, matlagningsgrädde,
+    gräddfil, crème fraiche, ägg, mjölkdryck, kesella, havregurt, vaniljkvarg, kefir`,
+  ost: `ost, hushållsost, prästost, västerbottensost, cheddar, mozzarella, parmesan, fetaost, brie, getost,
+    riven ost, färskost, philadelphia, mjukost, grillost, gorgonzola, mascarpone, ricotta`,
+  fardig: `färdigmat, pizza, pirog, sushi, sallad färdig, soppa, pytt i panna, lasagne, wok, hummus, tzatziki,
+    röror, matlåda`,
+  skafferi: `pasta, spaghetti, makaroner, penne, tagliatelle, lasagneplattor, nudlar, ris, jasminris, basmatiris,
+    risottoris, couscous, bulgur, quinoa, mjöl, vetemjöl, havregryn, potatismos pulver, linser, kikärtor, bönor,
+    tacoskal, tortillachips, ströbröd, panko, majsstärkelse, maizena`,
+  konserv: `krossade tomater, passerade tomater, tomatpuré, kokosmjölk, kidneybönor, svarta bönor, vita bönor,
+    majs på burk, buljong, hönsbuljong, grönsaksbuljong, köttbuljong, fond, tonfisk på burk, oliver,
+    soltorkade tomater, pickles, inlagd gurka, rödbetor på burk, ananas på burk`,
+  kryddor: `salt, peppar, svartpeppar, paprikapulver, curry, spiskummin, kanel, kardemumma, oregano, basilika,
+    timjan, chiliflakes, vitlökspulver, tacokrydda, buljongtärningar, olivolja, rapsolja, matolja, smörgåsolja,
+    vinäger, balsamvinäger, ättika, soja, sojasås, ketchup, senap, majonnäs, bearnaisesås, sweet chili,
+    sriracha, tacosås, salsa, pesto, honung, sirap, dressing, worcestershiresås, fisksås, ostronsås`,
+  frukost: `müsli, granola, flingor, cornflakes, havrefras, gröt, mannagryn, sylt, lingonsylt, marmelad,
+    jordnötssmör, nutella, kaviar tub, leverpastej tub, juice, apelsinjuice, smoothie, äggpålägg`,
+  bak: `socker, florsocker, farinsocker, strösocker, bakpulver, vaniljsocker, jäst, kakao, bakchoklad,
+    mandelmassa, russin, nötter, mandlar, valnötter, hasselnötter, kokos, vaniljstång, pärlsocker, glasyr`,
+  kaffe: `kaffe, bryggkaffe, espresso, kaffekapslar, kaffebönor, snabbkaffe, te, grönt te, rooibos, kakao dryck,
+    oboy, filter`,
+  dryck: `vatten, kolsyrat vatten, mineralvatten, läsk, cola, sockerfri läsk, saft, äppeljuice, energidryck,
+    öl, alkoholfri öl, cider, alkoholfri cider, festis, sportdryck`,
+  snacks: `chips, popcorn, nötter salta, choklad, mjölkchoklad, mörk choklad, godis, lösgodis, kex, kakor,
+    digestive, glass, glasspinnar, tuggummi, salta pinnar, ostbågar, dipp`,
+  frys: `frysta grönsaker, frysta ärtor, wokgrönsaker, frysta bär, frysta hallon, frysta blåbär, pommes frites,
+    frysta räkor, frysta fiskpinnar, frysta köttbullar, frysta kycklingfiléer, isglass, frys pizza, frysta spenat`,
+  barn: `blöjor, våtservetter, barnmat, välling, barngröt, ersättning, nappar, klämpåse`,
+  hygien: `tandkräm, tandborste, tandtråd, schampo, balsam, duschtvål, tvål, handtvål, deodorant, rakhyvel,
+    rakblad, bomullspads, tops, mensskydd, tamponger, bindor, plåster, alvedon, ipren, solkräm, hudkräm,
+    läppbalsam, näsdroppar`,
+  hushall: `toalettpapper, hushållspapper, diskmedel, maskindiskmedel, diskmaskintabletter, tvättmedel,
+    sköljmedel, soppåsar, plastpåsar, fryspåsar, aluminiumfolie, plastfolie, bakplåtspapper, servetter,
+    disksvamp, trasor, allrengöring, glasputs, wc-rent, batterier, glödlampor, tändstickor, värmeljus, kaffefilter`,
+  djur: `kattmat, hundmat, kattsand, torrfoder, våtfoder, hundgodis, kattgodis`,
+};
+
+export const CATALOG = [];
+for (const [category, list] of Object.entries(RAW)) {
+  for (const name of list.split(',')) {
+    const n = name.trim();
+    if (n) CATALOG.push({ name: n, category });
+  }
+}
